@@ -1,0 +1,89 @@
+name: Publish notification audio
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Render public-domain melody and encode for Alexa
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p public
+          cat > render.py <<'PY'
+          """Render the opening vocal melody of Schubert D.550, first version.
+          Score: Mandyczewski ed., Breitkopf & Härtel, Leipzig 1895, p.132,
+          IMSLP #10599. Original chime timbre, no Samsung arrangement used.
+          """
+          import math, struct, wave
+          from pathlib import Path
+          # Notes recorded from the opening three systems of the 1895 edition,
+          # in eighth-note units. Final phrase ends before the next upbeat.
+          phrases = [
+              [(68,1)],
+              [(73,1),(73,1),(77,1),(77,1)],
+              [(73,2),(68,1),(None,.5),(68,.5)],
+              [(68,1.5),(68,.5),(77,.5),(75,.5),(73,.5),(72,.5)],
+              [(68,3),(68,1)],
+              [(73,1),(73,1),(77,1),(77,1)],
+              [(73,2),(68,1),(73,1)],
+              [(72,1.5),(72,.5),(73,1),(67,1)],
+              [(68,2),(None,1),(68,1)],
+              [(72,1),(72,1),(72,1),(70,.5),(72,.5)],
+              [(73,2),(68,1),(73,1)],
+              [(72,1),(72,1),(73,.5),(72,.5),(70,.5),(72,.5)],
+              [(73,3)],
+          ]
+          rate=24000
+          unit=60/112/2
+          start=.12
+          out=[0.0]*int((start+sum(d*unit for p in phrases for _,d in p)+.9)*rate)
+          for i,(pitch,dur) in enumerate(n for p in phrases for n in p):
+              duration=dur*unit
+              if pitch is not None:
+                  f=440*2**((pitch-69)/12)
+                  amp=.22 if i%4==0 else .19
+                  if dur>2: amp*=1.08
+                  for j in range(int(min(duration+.24,.95)*rate)):
+                      index=int(start*rate)+j
+                      if index>=len(out): break
+                      t=j/rate
+                      attack=min(1,t/.008)
+                      release=math.exp(-max(0,t-duration*.84)/.055)
+                      tone=(math.sin(2*math.pi*f*t)*math.exp(-t/0.8)+.20*math.sin(2*math.pi*2*f*t)*math.exp(-t/.24)+.055*math.sin(2*math.pi*3*f*t)*math.exp(-t/.11))
+                      out[index]+=amp*attack*release*tone
+              start+=duration
+          peak=max(abs(x) for x in out)
+          path=Path(__file__).with_name('die-forelle-waschende.wav')
+          with wave.open(str(path),'wb') as w:
+              w.setparams((1,2,rate,0,'NONE','not compressed'))
+              w.writeframes(struct.pack(f'<{len(out)}h',*(round(s*32767*.72/peak) for s in out)))
+          print(path, f'{len(out)/rate:.2f} seconds, mono, {rate} Hz')
+          PY
+          python3 render.py
+          ffmpeg -hide_banner -loglevel error -y -i die-forelle-waschende.wav -ac 2 -ar 24000 -c:a libmp3lame -b:a 48k -write_xing 0 public/die-forelle-waschende.mp3
+          ffprobe -v error -show_entries stream=codec_name,sample_rate,bit_rate,channels -of json public/die-forelle-waschende.mp3
+          test -s public/die-forelle-waschende.mp3
+          touch public/.nojekyll
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>Notification audio</title><a href="die-forelle-waschende.mp3">Die Forelle – Schubert (D. 550)</a>' > public/index.html
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
